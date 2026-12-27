@@ -13,3 +13,5 @@ monitoring/
 *.log
 README.md
 requirements-dev.txt
+
+security/
