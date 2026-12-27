@@ -1,0 +1,18 @@
+
+========================================
+       SHIPFLOW RELIABILITY REPORT
+========================================
+
+Total Health Checks    : 103
+Successful Checks      : 94
+Failed Checks          : 9
+
+Check Availability     : 91.26%
+Resolved Incidents     : 1
+Resolved Downtime      : 45.09 seconds
+MTTR                   : 45.09 seconds
+Average Response Time  : 30.07 ms
+
+Last Recorded Status   : UP
+
+========================================
