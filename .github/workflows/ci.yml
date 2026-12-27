@@ -16,6 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
+    env:
+      COMMIT_SHA: ${{ github.sha }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -32,8 +35,49 @@ jobs:
 
       - name: Validate Python syntax
         run: |
-          python -m compileall -q monitoring tests
+          python -m compileall -q app monitoring tests
 
       - name: Run automated tests
         run: |
           python -m pytest tests -v
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build Docker image
+        run: docker compose build
+
+      - name: Start application stack
+        run: docker compose up -d --wait --wait-timeout 90
+
+      - name: Check running containers
+        run: docker compose ps
+
+      - name: Validate application health
+        run: |
+          curl -fsS --retry 5 --retry-connrefused \
+            --retry-delay 2 --max-time 5 \
+            http://127.0.0.1:8082/health \
+            -o /tmp/health.json
+
+          python -c "import json; data=json.load(open('/tmp/health.json')); assert data['status']=='healthy' and data['service']=='shipflow'"
+
+      - name: Verify deployment commit SHA
+        run: |
+          curl -fsS --max-time 5 \
+            http://127.0.0.1:8082/version \
+            -o /tmp/version.json
+
+          python -c "import json,os; data=json.load(open('/tmp/version.json')); assert data['commit_sha']==os.environ['COMMIT_SHA']"
+
+      - name: Verify non-root container execution
+        run: |
+          test "$(docker compose exec -T api id -u)" = "10001"
+
+      - name: Collect diagnostic logs
+        if: failure()
+        run: docker compose logs --tail 50
+
+      - name: Cleanup containers
+        if: always()
+        run: docker compose down
