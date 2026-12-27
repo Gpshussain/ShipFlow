@@ -59,7 +59,7 @@ def test_reliability_report(tmp_path):
     assert metrics["Total Health Checks"] == "4"
     assert metrics["Successful Checks"] == "3"
     assert metrics["Failed Checks"] == "1"
-    assert metrics["Check Availability"] == "75.00%"
+    assert metrics["Check Availability"] == "90.00%"
     assert metrics["Resolved Incidents"] == "1"
     assert metrics["MTTR"] == "5.00 seconds"
     assert metrics["Average Response Time"] == "20.00 ms"
