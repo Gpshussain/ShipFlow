@@ -7,3 +7,9 @@ logs/
 .vscode/
 .idea/
 *.log
+
+*.tar
+
+security/*.json
+security/*.txt
+security/*.tar

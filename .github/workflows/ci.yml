@@ -14,10 +14,12 @@ jobs:
   test:
     name: Python Validation and Testing
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     env:
       COMMIT_SHA: ${{ github.sha }}
+      COMPOSE_FILE: compose.yaml:compose.security.yaml
+      TRIVY_IMAGE: aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
     steps:
       - name: Checkout repository
@@ -34,20 +36,89 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Validate Python syntax
-        run: |
-          python -m compileall -q app monitoring tests
+        run: python -m compileall -q app monitoring tests
 
       - name: Run automated tests
-        run: |
-          python -m pytest tests -v
+        run: python -m pytest tests -v
 
-      - name: Validate Docker Compose configuration
+      - name: Validate hardened Docker Compose configuration
         run: docker compose config --quiet
 
       - name: Build Docker image
-        run: docker compose build
+        run: docker compose build --pull
 
-      - name: Start application stack
+      - name: Export Docker image for security scanning
+        run: |
+          mkdir -p "$RUNNER_TEMP/scan"
+          docker save -o "$RUNNER_TEMP/scan/shipflow.tar" shipflow-api:1.0.0
+
+      - name: Run Trivy vulnerability scan
+        run: |
+          docker run --rm \
+            -v "$RUNNER_TEMP/scan:/scan" \
+            "$TRIVY_IMAGE" image \
+            --input /scan/shipflow.tar \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --format json \
+            --output /scan/report.json
+
+      - name: Enforce vulnerability security gate
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report_path = Path(os.environ["RUNNER_TEMP"]) / "scan/report.json"
+          report = json.loads(report_path.read_text())
+
+          results = report.get("Results")
+
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Missing or empty Trivy scan results")
+
+          if not any(r.get("Class") == "os-pkgs" for r in results):
+              raise SystemExit("Operating system scan results missing")
+
+          findings = [
+              v for result in results
+              for v in (result.get("Vulnerabilities") or [])
+          ]
+
+          critical = [
+              v for v in findings
+              if v["Severity"] == "CRITICAL"
+          ]
+
+          high = [
+              v for v in findings
+              if v["Severity"] == "HIGH"
+          ]
+
+          fixable_high = [
+              v for v in high
+              if v.get("FixedVersion")
+          ]
+
+          print(f"Critical findings: {len(critical)}")
+          print(f"High findings: {len(high)}")
+          print(f"Fixable high findings: {len(fixable_high)}")
+          print(f"High findings without listed fixes: {len(high) - len(fixable_high)}")
+
+          for v in findings:
+              print(v["VulnerabilityID"], v["PkgName"], v["Severity"])
+
+          if critical or fixable_high:
+              raise SystemExit("Security gate FAILED")
+
+          if high:
+              print("::warning::Unfixed HIGH findings require review")
+
+          print("Security gate PASSED under configured policy")
+          PY
+
+      - name: Start hardened application stack
         run: docker compose up -d --wait --wait-timeout 90
 
       - name: Check running containers
@@ -73,6 +144,28 @@ jobs:
       - name: Verify non-root container execution
         run: |
           test "$(docker compose exec -T api id -u)" = "10001"
+
+      - name: Validate container security controls
+        run: |
+          CONTAINER_ID=$(docker compose ps -q api)
+
+          docker inspect "$CONTAINER_ID" > /tmp/container.json
+
+          python - <<'PY'
+          import json
+
+          config = json.load(open("/tmp/container.json"))[0]["HostConfig"]
+
+          assert config["ReadonlyRootfs"] is True
+          assert "ALL" in config["CapDrop"]
+          assert "no-new-privileges:true" in config["SecurityOpt"]
+          assert config["Memory"] == 268435456
+          assert config["NanoCpus"] == 500000000
+          assert config["PidsLimit"] == 100
+          assert "/tmp" in config["Tmpfs"]
+
+          print("Container security controls verified")
+          PY
 
       - name: Collect diagnostic logs
         if: failure()
